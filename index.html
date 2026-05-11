@@ -1,0 +1,882 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8"> 
+  <title>Dashboard de Ventas</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <script src="https://d3js.org/d3.v7.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+  <style>
+    body { font-family: sans-serif; background: #111; color: #eee; margin: 0; padding: 16px; }
+    h1   { text-align: center; margin-bottom: 16px; }
+
+    /* Estilos para el filtro (NUEVO) */
+    .controles { text-align: center; margin-bottom: 24px; }
+    .controles select { background: #333; color: #eee; border: 1px solid #555; padding: 8px 16px; font-size: 1rem; border-radius: 6px; cursor: pointer; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+	
+    .card {
+      background: #1e1e1e;
+      border: 1px solid #333;
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card h2 { font-size: 1rem; margin-bottom: 12px; }
+
+    canvas { display: block; width: 100% !important; }
+    #mapaCCAA svg  { display: block; width: 100%; height: 450px; }
+    #mapaCCAA2 svg { display: block; width: 100%; height: 450px; }
+    #svgSegmento   { display: block; width: 100%; }
+    #svgMetodoPago { display: block; width: 100%; }
+
+    .map-tooltip {
+      position: absolute;
+      background: #0f172a;
+      border: 1px solid #333;
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: .8rem;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity .15s;
+      white-space: nowrap;
+      z-index: 10;
+    }
+  </style>
+</head>
+<body>
+
+<h1>Dashboard de Ventas Ebay</h1>
+
+<p style="text-align: center; color: #888; margin-top: -15px;">Jaime Bandrés | Marc Pich</p>
+
+<div class="controles">
+  <label for="filtroAnio" style="margin-right: 10px; font-weight: bold;">Filtrar por Año Fiscal:</label>
+  <select id="filtroAnio">
+    <option value="all">Todos los años</option>
+    <option value="2024">2024</option>
+    <option value="2025">2025</option>
+  </select>
+</div>
+
+<h2 style="margin-top:28px;">Primera Sección -> Jaime Bandres</h2>
+
+<div class="grid">
+
+  <div class="card">
+    <h2>Edad de Clientes por Género (CANVAS - Jaime)</h2>
+    <canvas id="canvasEdad" height="260"></canvas>
+  </div>
+
+  <div class="card">
+    <h2>Beneficio por Mes (Char.js - Jaime)</h2>
+    <div style="height:260px; position:relative;">
+      <canvas id="chartBeneficio"></canvas>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Beneficio por Comunidad Autónoma (D3.js - Jaime)</h2>
+    <div id="mapaCCAA" style="position:relative">
+      <div class="map-tooltip" id="mapTooltip"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Segmento de Clientes (SVG - Jaime)</h2>
+    <svg id="svgSegmento"></svg>
+  </div>
+
+</div>
+
+<h2 style="margin-top:28px;">Segunda Sección -> Marc Pich</h2>
+
+<div class="grid">
+
+  <div class="card">
+    <h2>Productos más Vendidos (CANVAS - Marc)</h2>
+    <canvas id="canvasProductos" height="260"></canvas>
+  </div>
+
+  <div class="card">
+    <h2>Tiempo de Entrega Medio por Mes (Char.js - Marc)</h2>
+    <div style="height:260px; position:relative;">
+      <canvas id="chartClientes"></canvas>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Método de Pago (SVG - Marc)</h2>
+    <svg id="svgMetodoPago"></svg>
+  </div>
+
+  <div class="card">
+    <h2>Distribución de Clientes por Comunidad Autónoma (D3.js - Marc)</h2>
+    <div id="mapaCCAA2" style="position:relative">
+      <div class="map-tooltip" id="mapTooltip2"></div>
+    </div>
+  </div>
+
+</div>
+
+<script src="datos.js"></script>
+<script>
+
+/* ── Utilidades Globales ─────────────────────────────────── */
+const MESES_IDX = {
+  'enero':0,'febrero':1,'marzo':2,'abril':3,'mayo':4,'junio':5,
+  'julio':6,'agosto':7,'septiembre':8,'octubre':9,'noviembre':10,'diciembre':11
+}; //diccionario de nombre de mes a numero
+
+const MESES_LABEL = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];	//nombres cortos para mostrar en ejes
+
+function parseFecha(str) {
+  try {
+    const p = str.split(', ')[1].split(' de ');
+    return { mes: MESES_IDX[p[1]], anio: +p[2] };
+  } catch { return null; }
+}		// devuelve un objeto con la fecha "{ mes: 0, año: 2024 }", si falla un "null"
+
+function fmtEur(n) { return '€' + Math.round(n).toLocaleString('es-ES'); }  //formatea un numero como euros
+
+// Variables para destruir Chart.js y evitar superposiciones
+let chartBeneficioInstance = null;
+let chartTiempoEntregaInstance = null;
+
+/* ══════════════════════════════════════════════════
+   LÓGICA DEL FILTRO GLOBAL
+══════════════════════════════════════════════════ */
+function aplicarFiltro() {
+  if (typeof miBaseDeDatos === 'undefined') return;
+
+  const anio = document.getElementById('filtroAnio').value;
+
+  // Filtrar Pedidos
+  const pedidosFiltrados = miBaseDeDatos.Pedidos.filter(p => {
+    if (anio === 'all') return true;
+    const f = parseFecha(p.FechaPedido);
+    return f && f.anio == anio;
+  });
+
+  // Filtrar Detalles de Pedidos según los pedidos filtrados
+  // Obtener solo los detalles cuyos pedidos son del año elegido
+  const idsPedidos = new Set(pedidosFiltrados.map(p => p.PedidoID));
+  const detallesFiltrados = miBaseDeDatos.DetallePedidos.filter(dp => idsPedidos.has(dp.PedidoID));
+
+  // Llamar a tus funciones exactas
+  dibujar1_CanvasEdad(miBaseDeDatos.Clientes); // Los clientes en tu código base no tienen fecha, pasamos todos
+  dibujar2_ChartBeneficio(pedidosFiltrados, detallesFiltrados);
+  dibujar3_MapaBeneficio(pedidosFiltrados, detallesFiltrados);
+  dibujar4_SvgSegmento(miBaseDeDatos.Clientes);
+  dibujar5_CanvasProductos(detallesFiltrados, miBaseDeDatos.Productos);
+  dibujar6_ChartEntrega(pedidosFiltrados);
+  dibujar7_SvgMetodoPago(pedidosFiltrados);
+  dibujar8_MapaClientes(miBaseDeDatos.Clientes);
+}
+
+/* ══════════════════════════════════════════════════
+    1. CANVAS — Barras Simples: Edad de Clientes
+══════════════════════════════════════════════════ */
+function dibujar1_CanvasEdad(clientesData) {
+  const canvas = document.getElementById('canvasEdad');
+  const ctx    = canvas.getContext('2d');
+
+  const RANGOS  = ['18–29','30–39','40–49','50–59','60–69','70+']; // los 6 grupos de edad
+  const COLORES = ['#38bdf8', '#f472b6', '#94a3b8']; // Azul para hombre, rosa para mujer, gris para otro
+  const GENEROS = ['Hombre', 'Mujer', 'Otro']; // nombres para la leyenda de abajo
+
+  // Datos: [Hombre, Mujer, Otro] por rango
+  // cuenta clientes por rango y género
+  const datos = RANGOS.map(() => [0, 0, 0]);
+  clientesData.forEach(c => {
+    const edad = c.Edad || 0;
+    const ri = edad < 30 ? 0 : edad < 40 ? 1 : edad < 50 ? 2 : edad < 60 ? 3 : edad < 70 ? 4 : 5;
+    const g = (c.Genero || '').toLowerCase();
+    datos[ri][g === 'hombre' ? 0 : g === 'mujer' ? 1 : 2]++;
+  });
+
+  // Dimensiones del canvas
+  const W = canvas.parentElement.offsetWidth || 500; // ancho del contenedor padre (o 500 si no existe)
+  const H = 260;                                    
+  canvas.width  = W * devicePixelRatio;             
+  canvas.height = H * devicePixelRatio;             
+  canvas.style.height = H + 'px';                     // alto visual en CSS
+  ctx.scale(devicePixelRatio, devicePixelRatio);       // escala el contexto para que no se vea borroso
+
+  const margin      = 50;                                     
+  const chartWidth  = W - margin * 2;                      
+  const chartHeight = H - margin * 2 - 20;                   
+  const barWidth    = 35;                                     
+  const spacing     = (chartWidth - barWidth * RANGOS.length) / (RANGOS.length - 1);  //espacio entre barras
+  const maxVal = Math.max(...datos.map(d => d[0] + d[1] + d[2])); // total más alto entre todos los rangos
+  const escY   = Math.ceil((maxVal || 1) / 10) * 10;              // escala Y redondeada al 10 más cercano
+
+  ctx.clearRect(0, 0, W, H);
+
+  // Líneas de guía Y horizontales
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth   = 1;
+  const numDivisiones = 4;
+  for (let i = 0; i <= numDivisiones; i++) {
+    const valor = (escY / numDivisiones) * i;                   
+    const yPos  = (H - margin - 20) - (valor / escY) * chartHeight; // posición Y en píxeles
+    ctx.beginPath();
+    ctx.moveTo(margin - 5, yPos);    // inicio de la línea (izquierda)
+    ctx.lineTo(W - margin, yPos);    // fin de la línea (derecha)
+    ctx.stroke();
+    ctx.fillStyle   = '#64748b';
+    ctx.font        = '10px sans-serif';
+    ctx.textAlign   = 'right';
+    ctx.fillText(Math.round(valor), margin - 12, yPos + 4); // número del eje Y
+
+  }
+
+  // Barras apiladas
+  datos.forEach((vals, i) => {
+    const x     = margin + i * (barWidth + spacing); 
+    const total = vals[0] + vals[1] + vals[2];        
+    let base    = H - margin - 20;                    
+
+    [0, 1, 2].forEach(g => {
+      const h = (vals[g] / escY) * chartHeight; // altura proporcional de cada segmento
+      if (h > 0) {
+        ctx.fillStyle = COLORES[g];
+        ctx.fillRect(x, base - h, barWidth, h); // dibuja el segmento desde base hacia arriba
+        base -= h;                               // sube el suelo para el siguiente segmento
+      }
+    });
+
+    ctx.fillStyle   = '#eee';
+    ctx.font        = 'bold 11px sans-serif';
+    ctx.textAlign   = 'center';
+    if (total > 0) ctx.fillText(total, x + barWidth / 2, base - 8); // valor total encima de la barra
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font      = '10px sans-serif';
+    ctx.fillText(RANGOS[i], x + barWidth / 2, H - margin - 20 + 20); // etiqueta del rango abajo
+  });
+
+  // Eje X base
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth   = 2;
+  ctx.beginPath();
+  ctx.moveTo(margin - 10, H - margin - 20); // inicio del eje
+  ctx.lineTo(W - margin + 10, H - margin - 20); // fin del eje
+  ctx.stroke();
+
+  // Leyenda de géneros
+  const lyBase  = H - 14;  // posición Y de la leyenda (casi abajo del todo)
+  const lxStart = margin;  // posición X de inicio
+  GENEROS.forEach((gen, i) => {
+    const lx = lxStart + i * 90;          // cada elemento separado 90px
+    ctx.fillStyle = COLORES[i];
+    ctx.fillRect(lx, lyBase - 8, 10, 10); // cuadrado de color
+    ctx.fillStyle   = '#94a3b8';
+    ctx.font        = '10px sans-serif';
+    ctx.textAlign   = 'left';
+    ctx.fillText(gen, lx + 14, lyBase);   // nombre del género
+  });
+}
+
+/* ══════════════════════════════════════════════════
+   2. CHART.JS — Beneficio por Mes (línea)
+══════════════════════════════════════════════════ */
+function dibujar2_ChartBeneficio(pedidosData, detallesData) {
+  const pedFecha = {};
+  pedidosData.forEach(p => { pedFecha[p.PedidoID] = p.FechaPedido; });	// crea un diccionario para relacionar cada pedido con su fecha
+
+  const porMes = {};
+  detallesData.forEach(dp => {
+    const f = parseFecha(pedFecha[dp.PedidoID] || '');
+    if (!f) return;
+    const key = `${f.anio}-${String(f.mes).padStart(2,'0')}`;
+    porMes[key] = (porMes[key] || 0) + (dp.Beneficio || 0);
+  });	// Agrupa el beneficio por mes
+
+	// Ordena los meses cronológicamente y convierte "2024-01" en "Ene 2024"
+  const keys   = Object.keys(porMes).sort();
+  const labels = keys.map(k => { const [a,m] = k.split('-'); return `${MESES_LABEL[+m]} ${a}`; });
+  const values = keys.map(k => Math.round(porMes[k]));
+
+  if (chartBeneficioInstance) { chartBeneficioInstance.destroy(); } //destruye la grafica anterior si existe
+
+  chartBeneficioInstance = new Chart(document.getElementById('chartBeneficio'), {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [{
+        label: 'Beneficio (€)',
+        data: values,
+        borderColor: '#fb923c',
+        backgroundColor: 'rgba(251,146,60,.2)', // color del relleno bajo la línea (con opacidad baja, el .2 del rgba)
+        fill: false,		// Activa ese relleno
+        tension: 0.4,		//Hace la curva mas curva
+        pointRadius: 4	// Tamaño de los puntos en cada dato
+      },
+	  { type: 'bar',  label: 'Ventas',
+        data: values,
+        backgroundColor: 'rgba(251,146,60,0.35)',
+		borderRadius: 10}]         // redondez en píxeles
+    },
+    options: {
+      responsive: true, // para que se apapte al ancho del contenedor
+      maintainAspectRatio: false,	// respeta la altura fija del div
+      plugins: { legend: { display: false } },	// oculta la leyenda
+      scales: {
+        y: { ticks: { color:'#aaa', callback: v => `€${(v/1000).toFixed(0)}k` }, grid: { color:'#333' } },	// muestra valores en formato €10k con líneas de guía grises
+        x: { ticks: { color:'#aaa', maxRotation: 45 }, grid: { display: false } }	// muestra los meses rotados, sin líneas de guía
+      }
+    }
+  });
+}
+
+
+/* ══════════════════════════════════════════════════
+   3. D3.js — Mapa Beneficio por CCAA
+══════════════════════════════════════════════════ */
+function dibujar3_MapaBeneficio(pedidosData, detallesData) {
+  const contenedor = document.getElementById('mapaCCAA');
+  d3.select(contenedor).selectAll('svg').remove(); // limpiar mapa anterior
+
+  const pedCCAA = {};
+  pedidosData.forEach(p => { pedCCAA[p.PedidoID] = p.CCAAEntrega; });  // Relaciona cada pedido con la CCAA de entrega
+
+  const benefCCAA = {};
+  detallesData.forEach(dp => {
+    const ccaa = pedCCAA[dp.PedidoID];
+    if (ccaa) benefCCAA[ccaa] = (benefCCAA[ccaa] || 0) + (dp.Beneficio || 0);  // Acumula el beneficio por CCAA
+  });
+
+  // Normalizar texto para compararlo (sin tildes o mayusculas)
+  function norm(s) {
+    return s.toLowerCase()
+      .replace(/[áàä]/g,'a').replace(/[éèë]/g,'e').replace(/[íìï]/g,'i')
+      .replace(/[óòö]/g,'o').replace(/[úùüû]/g,'u').replace(/ñ/g,'n')
+      .replace(/[^a-z0-9]+/g,' ').trim();
+  }
+  const normMap = {};
+  Object.entries(benefCCAA).forEach(([k,v]) => { normMap[norm(k)] = v; });
+
+	// sin esta libreria por como estaban los datos me daba error al llamarlos (nombres diferentes)
+  const CCAA_ALIAS = {
+    '01': { nombre:'Andalucía',            aliases:['andalucia'] },
+    '02': { nombre:'Aragón',               aliases:['aragon'] },
+    '03': { nombre:'Asturias',             aliases:['asturias','principado de asturias'] },
+    '04': { nombre:'Islas Baleares',       aliases:['illes balears','islas baleares','baleares'] },
+    '05': { nombre:'Canarias',             aliases:['canarias'] },
+    '06': { nombre:'Cantabria',            aliases:['cantabria'] },
+    '07': { nombre:'Castilla y León',      aliases:['castilla y leon','castilla leon'] },
+    '08': { nombre:'Castilla-La Mancha',   aliases:['castilla la mancha','castilla-la mancha'] },
+    '09': { nombre:'Cataluña',             aliases:['cataluna','catalunya'] },
+    '10': { nombre:'Com. Valenciana',      aliases:['comunidad valenciana','comunitat valenciana','valencia'] },
+    '11': { nombre:'Extremadura',          aliases:['extremadura'] },
+    '12': { nombre:'Galicia',              aliases:['galicia'] },
+    '13': { nombre:'Madrid',               aliases:['comunidad de madrid','madrid'] },
+    '14': { nombre:'Murcia',               aliases:['murcia','region de murcia'] },
+    '15': { nombre:'Navarra',              aliases:['navarra','comunidad foral de navarra'] },
+    '16': { nombre:'País Vasco',           aliases:['pais vasco','euskadi'] },
+    '17': { nombre:'La Rioja',             aliases:['la rioja','rioja'] },
+    '18': { nombre:'Ceuta',                aliases:['ceuta'] },
+    '19': { nombre:'Melilla',              aliases:['melilla'] },
+  };
+  
+  function getBenef(cod) {	//recibe un codigo, busca sus aliases y da el beneficio correspondiente
+    const info = CCAA_ALIAS[cod];
+    if (!info) return 0;
+    for (const alias of info.aliases) if (normMap[alias] !== undefined) return normMap[alias];
+    return 0;
+  }
+
+  const W = 700, H = 450;
+
+  const svg = d3.select(contenedor).append('svg')
+    .attr('viewBox', `0 0 ${W} ${H}`)
+    .attr('preserveAspectRatio', 'xMidYMid meet');
+
+  const tooltip = document.getElementById('mapTooltip');
+
+	// fetch que descarga el mapa y todo lo que hay dentro del .then
+  fetch('https://unpkg.com/es-atlas@0.5.0/es/autonomous_regions.json')
+    .then(r => r.json())
+    .then(spain => {
+      const geo   = topojson.feature(spain, spain.objects.autonomous_regions);
+      const maxB  = d3.max(geo.features, d => getBenef(String(d.id).padStart(2,'0')));
+      const color = d3.scaleSequential([0, maxB || 1], d3.interpolate('#1a2e1a','#34d399'));
+      const path  = d3.geoPath().projection(d3.geoMercator().fitSize([W, H], geo));
+
+      svg.selectAll('path')
+        .data(geo.features)
+        .join('path')
+        .attr('d', path)
+        .attr('fill', d => {
+          const b = getBenef(String(d.id).padStart(2,'0'));
+          return b > 0 ? color(b) : '#2a2a2a';
+        })
+		// mostrando el nombre y beneficio al pasar el ratón
+        .attr('stroke', '#111').attr('stroke-width', 0.5)
+        .on('mouseover', function(event, d) {
+          const cod = String(d.id).padStart(2,'0');
+          tooltip.textContent = `${CCAA_ALIAS[cod]?.nombre || cod}: ${fmtEur(getBenef(cod))}`;
+          tooltip.style.opacity = '1';
+        })
+        .on('mousemove', function(event) {
+          const r = contenedor.getBoundingClientRect();
+          tooltip.style.left = (event.clientX - r.left + 10) + 'px';
+          tooltip.style.top  = (event.clientY - r.top  - 36) + 'px';
+        })
+        .on('mouseout', () => tooltip.style.opacity = '0');
+    });
+}
+
+/* ══════════════════════════════════════════════════
+   4. SVG puro — Donut: Segmento de Clientes
+══════════════════════════════════════════════════ */
+function dibujar4_SvgSegmento(clientesData) {
+  const svgEl = document.getElementById('svgSegmento');
+  svgEl.innerHTML = ''; // LIMPIAR SVG ANTERIOR
+
+  const segs = {};		// cuenta cuántos clientes hay de cada segmento
+  clientesData.forEach(c => {
+    const s = c.SegmentoCliente || 'Desconocido';
+    segs[s] = (segs[s] || 0) + 1;
+  });	// { "Oro": 45, "Plata": 30, ... }
+
+  // prepara los datos ordenados de mayor a menor y calcula el total.
+  const data  = Object.entries(segs).map(([name, value]) => ({ name, value })).sort((a,b) => b.value - a.value);
+  const total = data.reduce((s,d) => s + d.value, 0);
+
+  const COLORES = { 'Bronce':'#cd7f32','Plata':'#a8a9ad','Oro':'#facc15','Diamante':'#67e8f9','Platinum':'#e2e8f0' };  // diccionario que asigna un color fijo a cada segmento conocido
+  const FALLBACK = ['#38bdf8','#f472b6','#fb923c','#34d399','#a78bfa'];  // array de colores de reserva para segmentos que no están en COLORES
+
+  const cW = 420, cH = 280;
+  svgEl.setAttribute('viewBox', `0 0 ${cW} ${cH}`);
+  svgEl.setAttribute('height', cH);
+
+   // configura el SVG con su tamaño y calcula el centro y radios
+  const NS = 'http://www.w3.org/2000/svg';
+  const cx = cW * 0.4; // centro del donut
+  const cy = cH / 2;
+  const R  = Math.min(cx, cy) - 16;
+  const Ri = R * 0.48;
+
+  function mk(tag, attrs) {
+    const el = document.createElementNS(NS, tag);
+    Object.entries(attrs).forEach(([k,v]) => el.setAttribute(k, v));
+    return el;
+  }
+
+  // Calcular sectores
+  let ang = -Math.PI / 2;
+  data.forEach((d, i) => {
+    d.color = COLORES[d.name] || FALLBACK[i % FALLBACK.length]; // color de color o fallback sino hubiera
+    d.a0 = ang;
+    d.a1 = ang + (d.value / (total || 1)) * 2 * Math.PI;
+    ang  = d.a1;
+
+    // Path sector donut
+    const [a0, a1] = [d.a0, d.a1];
+    const lf = (a1 - a0) > Math.PI ? 1 : 0;
+    const pathD = [
+      `M ${cx + R  * Math.cos(a0)} ${cy + R  * Math.sin(a0)}`,
+      `A ${R} ${R} 0 ${lf} 1 ${cx + R  * Math.cos(a1)} ${cy + R  * Math.sin(a1)}`,
+      `L ${cx + Ri * Math.cos(a1)} ${cy + Ri * Math.sin(a1)}`,
+      `A ${Ri} ${Ri} 0 ${lf} 0 ${cx + Ri * Math.cos(a0)} ${cy + Ri * Math.sin(a0)}`,
+      'Z'
+    ].join(' ');
+
+    svgEl.appendChild(mk('path', { d: pathD, fill: d.color, stroke: '#1e1e1e', 'stroke-width': '2' }));
+
+    // Porcentaje encima de cada sector
+    if (d.value / (total || 1) > 0.055) {
+      const mid = (a0 + a1) / 2;
+      const lbl = mk('text', {
+        x: cx + R * 0.73 * Math.cos(mid), y: cy + R * 0.73 * Math.sin(mid),
+        'text-anchor':'middle', 'dominant-baseline':'middle',
+        'font-size':'11', 'font-weight':'700', fill:'#0f172a'
+      });
+      lbl.textContent = `${((d.value/total)*100).toFixed(0)}%`;
+      svgEl.appendChild(lbl);
+    }
+  });
+
+  // Total en el centro
+  const tc = mk('text', { x: cx, y: cy - 6, 'text-anchor':'middle', 'font-size':'20', 'font-weight':'800', fill:'#eee' });
+  tc.textContent = total.toLocaleString('es-ES');
+  svgEl.appendChild(tc);
+  const tl = mk('text', { x: cx, y: cy + 14, 'text-anchor':'middle', 'font-size':'10', fill:'#888' });
+  tl.textContent = 'Clientes';
+  svgEl.appendChild(tl);
+
+  // Leyenda
+  const lxBase = cx + R + 18;
+  const lyBase = cy - (data.length * 22) / 2;
+  data.forEach((d, i) => {
+    const ly = lyBase + i * 22;
+    svgEl.appendChild(mk('rect', { x: lxBase, y: ly - 5, width: 10, height: 10, rx: 2, fill: d.color }));
+    const t1 = mk('text', { x: lxBase + 14, y: ly + 5, 'font-size':'11', fill:'#aaa' });
+    t1.textContent = d.name;
+    svgEl.appendChild(t1);
+    const t2 = mk('text', { x: cW - 4, y: ly + 5, 'text-anchor':'end', 'font-size':'11', fill:'#eee', 'font-family':'monospace' });
+    t2.textContent = d.value.toLocaleString('es-ES');
+    svgEl.appendChild(t2);
+  });
+}
+
+/* ══════════════════════════════════════════════════
+   5. CANVAS — Productos más vendidos                              // Un <div> es simplemente una caja vacía que sirve para agrupar otros elementos (párrafos, botones, imágenes).
+══════════════════════════════════════════════════ */
+function dibujar5_CanvasProductos(detallesData, productosData) {  // Recibe dos Arrays: detallesData(líneas de pedido) y productosData(Catálago de productos). 
+  const canvas = document.getElementById('canvasProductos');      //  busca en tu archivo HTML una etiqueta que tenga exactamente ese ID que se ve como "canvasProductos".
+  const ctx    = canvas.getContext('2d');                         // Se vería algo asi : <canvas id="canvasProductos"></canvas>.
+// "Dame el conjunto de herramientas necesarias para dibujar en dos dimensiones (planos, líneas, círculos, texto)".
+// La variable ctx (abreviatura de context) se convierte en un objeto que contiene cientos de métodos (instrucciones). 
+// canvas es el "pizarron" y ctx es el "pinzel". Es como un lienzo en blanco
+
+  /* Índice ProductID → Producto */
+  const prodIdx = {};                                             // Objeto vacío.(archivador vacio) 
+  productosData.forEach(p => { prodIdx[p.ProductID] = p; });      // productosData es el Array de entrada. forEach pasa por todos los productos. 
+                      // p = es el nombre que le damos al producto de ese momento. =>( significa haz lo siguiente) 
+					  // prodIdx[p.ProductID] = p -> habres el cajon número p.ProdcutID y metes el producto entero en ese cajón. 
+					  // Sirve para hacer busquedas rápidas por ID en lugar de recorrer el array cada vez.Clave - valor. 
+					  
+  /* Unidades vendidas por producto */
+  const unidadesMap = {};                                        // Clave - valor                             
+  detallesData.forEach(l => {                                     
+    if (!unidadesMap[l.ProductID]) unidadesMap[l.ProductID] = 0; // Si el producto no existe(no tengo nada anotado) en unidadesMap entonces lo inicializa a 0. Si no, daría error. 
+    unidadesMap[l.ProductID] += l.NumUnidades || 0;              // Suma las unidades(cantidad) y si hay un erro le suma cero(por si acaso). 
+  });
+// Esta parte del código es un acumulador.
+// Su objetivo es sumar cuántas unidades totales se han vendido de cada producto ya que en la lista de ventas (detallesData) un mismo producto puede aparecer varias veces.
+// Al final de este bucle, unidadesMap contiene el total absoluto de ventas por producto.
+// Es la información que define qué tan alta será cada barra en tu Canvas.
+
+
+  /* Top 8 productos por unidades */
+  const top = Object.entries(unidadesMap)                         // Convierte tu objeto de "Clave-Valor" en una lista (Array) para poder ordenarla. Entra: { "10": 7, "25": 1 } y sale: [ ["10", 7], ["25", 1] ] (Una lista de parejas).
+    .sort((a,b) => b[1] - a[1])                                   // Ordena la lista de mayor a menor basándose en las unidades vendidas.
+    .slice(0, 8)                                                  // esta línea tira a la basura todos los productos del puesto 9 en adelante. Se queda con los 8 primeros
+    .map(([pid, uds]) => ({                                       // .map(...) transforma cada par en un objeto con : nombre, categoria y unidades. 
+      nombre: (prodIdx[pid]?.NombreProducto || pid).slice(0, 18), // prodIdx[pid]? Busca en tu "archivador" el objeto que tiene ese ID y saca el nombre. El ? es por si acaso. Si no existe el nombre saca el pib.También por si acaso.  
+      categoria: prodIdx[pid]?.Categoria || 'Otro',               // .slice(0, 18): Si el nombre es algo larguísimo lo corta para que solo queden las primeras 18 letras y no ensucie el gráfico.
+      uds                                                         // pid es el indentificador. 
+    }));                                                          // pasa de un array de arrays(parejas) a un array de objetos. 
+
+  /* Colores por categoría */  // Ojo se asignan por categoría y como todos son de la misma categoría acaban saliendo del mismo color. 
+  const catColores = {};                                                                            // Es un objeto vacío (otro "archivador") donde guardaremos qué color le toca a cada categoría. Ejemplo: { 'Lácteos': '#38bdf8' }.
+  const PALETA = ['#38bdf8','#fb923c','#34d399','#f472b6','#a78bfa','#facc15','#f87171','#67e8f9']; // Es un array con códigos de colores en formato Hexadecimal (azul, naranja, verde, etc.).
+  let ci = 0;                                                                                       // Es un contador (Color Index). Empieza en 0 y nos servirá para ir saltando al siguiente color de la paleta.
+  top.forEach(d => {                                                                                // Recorremos top para asignar a cada uno un color. 
+    if (!catColores[d.categoria]) catColores[d.categoria] = PALETA[ci++ % PALETA.length];           // Pregunta si ¿Es la primera vez que veo esta categoría?" si lo es, añadele un color. 
+    d.color = catColores[d.categoria];                                                              // d es el nombre que le damos a uno del top. ci++ significa "úsalo y luego súmale 1". Esto hace que el primer grupo de productos reciba el color 0, el segundo grupo el color 1, y así sucesivamente.
+  });                                                                                               // El símbolo % es para que la lista sea circular. ¿Qué pasa si ci llega a 8?: 8 % 8 = 0. ¡Vuelve al principio!
+                                                                                                    // PALETA.length es igual a 8.                                                            
+  const PAD = { top: 20, right: 10, bottom: 80, left: 50 };  // Esta línea está definiendo los márgenes o el espacio de seguridad alrededor de tu gráfico.
+                                                             // PAD viene de paddig. Top = 20 pixeles arriba, right un pequeño hueco a la derecha, bottom deja píxeles abajo y left deja pixeles a la izquierda(para la escala de números) 
+  const W = canvas.parentElement.offsetWidth || 500, H = 260; // Aquí estamos definiendo el tamaño total que tendrá tu gráfico (el ancho y el alto). Aqui le pregunta cuanto mide de ancho. 500 es por si acaso. De largo es fijo.  
+  canvas.width  = W * devicePixelRatio;   // Aquí estamos definiendo la resolución interna del dibujo. "Dibuja con más de detalle".
+  canvas.height = H * devicePixelRatio;   // Lo mismo para la altura. Si el alto H es 260, internamente tendrá 520 píxeles de resolución.
+  canvas.style.height = H + 'px';         // Define cuánto espacio va a ocupar el gráfico en tu página web cuando el usuario la esté mirando. Cambias el tamaño del dibujo. px es las unidades. Mejor definición. 
+  ctx.scale(devicePixelRatio, devicePixelRatio); // Es como un zoom automático para tus herramientas de dibujo. Es como una especie de traductor.Compensa ese escalado para que las coordenadas sigan siendo en píxeles normales.
+
+// Aquí es donde el código decide dónde dibujar cada cosa para que no se amontone. 
+  const dW = W - PAD.left - PAD.right;                // Es el ancho total. Es el ancho real que tienen las barras para repartirse.Es el ancho total (W) menos el espacio de la izquierda (donde van los números) y el de la derecha.
+  const dH = H - PAD.top  - PAD.bottom;               // Es el alto total. Es la altura máxima que puede alcanzar una barra antes de chocar con el "techo".
+  const maxVal = Math.max(...top.map(d => d.uds));    // Campeón de las ventas. Math.max(50, 120, 80) nos devuelve 120. top.map(d => d.uds) crea una lista simple. Los tres puntos Sirve para "sacar" los números de la lista y dejarlos sueltos.
+  const escY   = Math.ceil((maxVal || 1) / 50) * 50;  // maxVal es para que el gráfico sepa qué tan alta debe ser la barra más grande.
+                                                      // escy es un truco matemático para que la escala vertical de tu gráfico siempre termine en un número "bonito" y redondeado (como 50, 100, 150, 200...), en lugar de terminar en un número extraño como 123 o 47.
+  ctx.clearRect(0, 0, W, H);                          //escY: redondea ese máximo al múltiplo de 50 superior (ej: 230 → 250). Math.ceil redondeo siempre hacia arriba. Sería  120/ 50 = 2.4 pasa a 3 * 50 = 150. 
+// Se hace para empezar desde cero antes de cada dibujo.
+
+
+  /* Líneas Y */ // Este bloque de código es el encargado de dibujar la cuadrícula horizontal y los números del eje vertical. Sin esto, las barras estarían "flotando" y no sabríamos si una barra representa 10 o 100 unidades.
+  ctx.font = '10px sans-serif'; ctx.fillStyle = '#888';                                    // "Voy a escribir texto pequeño (10px) y de color gris claro (#888)"
+  for (let v = 0; v <= escY; v += Math.ceil(escY/4/50)*50) {                               // Este bucle decide en qué valores se dibujan las líneas. Empieza en 0 y llega hasta el máximo que es escy. escY / 4 para tener 4 secciones o espacios y lo otro es para que quede un número bonito.
+    const y = PAD.top + dH - (v / escY) * dH;                                              // Margen Superior + Espacio Total - Altura de la Barra.(segun su valor). Como el Canvas mide desde arriba hacia abajo, si tú quieres que algo esté "alto" (cerca del cielo), el número de píxel tiene que ser pequeño. Si quieres que esté "bajo" (en el suelo), el número de píxel tiene que ser grande. La resta dH - (valor) sirve para invertir el sentido: convierte un valor alto (muchas ventas) en una posición pequeña (cerca del techo del gráfico).
+    ctx.strokeStyle = '#333'; ctx.lineWidth = 1;                                           // Elige el color (gris oscuro) y elige el grosor (1 píxel)
+    ctx.beginPath(); ctx.moveTo(PAD.left, y); ctx.lineTo(PAD.left + dW, y); ctx.stroke();  // "Voy a empezar un trazo nuevo". Pone la punta del lápiz aquí (izquierda).Traza el camino hasta aquí (derecha). Presiona el lápiz contra el papel para que pinte
+    ctx.textAlign = 'right'; ctx.fillText(v, PAD.left - 4, y + 4);                         // El texto se alinea a la derecha del punto. Escribe el valor v. PAD.left - 4: Le dice que escriba el número 4 píxeles a la izquierda(así no se enciman). y + 4: Baja el texto un poquito (4 píxeles) para que el centro del número quede alineado visualmente con la línea horizontal.
+  } // Resumen: "¡Empezamos de cero!" , : "Levanta el lápiz y pon la punta justo aquí" , Apoya la regla y traza un camino recto hacia la derecha" , "¡Pinta!". y es en el principio.
+
+  /* Barras */  
+  if (top.length > 0)  {                                 // Por si acaso. 
+    const barW = (dW / top.length) * 0.6;              // Define el grosor de la barra. Toma el ancho disponible (dW), lo divide entre cuántas barras hay y lo multiplica por 0.6
+    const gap  = dW / top.length;                       // Define el "paso" o ancho total de la columna (espacio + barra). Es la distancia desde el inicio de una barra hasta el inicio de la siguiente.
+    top.forEach((d, i) => {                             // Inicia un ciclo que se repetirá por cada dato en tu lista. d es el objeto actual (el dato) e i es su posición (0, 1, 2...).
+      const x = PAD.left + gap * i + (gap - barW) / 2;  // Calcula dónde empieza la barra horizontalmente. 
+      const h = (d.uds / escY) * dH;                    //  Calcula la altura de la barra en píxeles.
+      ctx.fillStyle = d.color;                          //  "Carga el pincel". Le dice al contexto del canvas que use el color específico que trae ese dato en particular.
+      ctx.fillRect(x, PAD.top + dH - h, barW, h);       //  Dibuja el rectángulo físicamente.
+// dW es una variable que representa el ancho útil del gráfico. 
+
+      /* Etiquetas de nombre rotadas */
+      ctx.save();                                                                   // Guarda el "estado" actual del lienzo. Como vas a rotar el lienzo para escribir el texto inclinado, necesitas esta línea para poder volver a la normalidad después.
+      ctx.translate(x + barW / 2, PAD.top + dH + 6);                                // Mueve el "punto 0,0" del lienzo a la base de la barra.
+      ctx.rotate(-Math.PI / 4);                                                     // Gira el lienzo. equivale a -45 grados.
+      ctx.fillStyle = '#aaa'; ctx.textAlign = 'right'; ctx.font = '9px sans-serif'; // Configura el estilo del texo. Color gris, que el final del texto sea el que esté cerca de la barra , tamaño de 9 píxeles y letra tipo sans-serif. 
+      ctx.fillText(d.nombre, 0, 0);                                                 // Dibuja el texto (el nombre del dato).
+      ctx.restore();                                                                // Recupera el estado que guardamos en save().
+    });
+  }
+
+  /* Leyenda categorías */
+  const cats = Object.entries(catColores);                                       // Convierte tu objeto de colores en una lista (array) que se puede recorrer.
+  const lyBase = PAD.top + dH + 64;                                              // Define la altura (coordenada Y) donde se dibujará la leyenda.
+  cats.forEach(([cat, col], i) => {                                              // Inicia un ciclo para dibujar cada elemento de la leyenda.
+    const lx = PAD.left + i * 110;                                               // Calcula la posición horizontal (X) de cada ítem de la leyenda.
+    ctx.fillStyle = col; ctx.fillRect(lx, lyBase, 10, 10);                       // Dibuja el cuadradito de color.
+    ctx.fillStyle = '#aaa'; ctx.textAlign = 'left'; ctx.font = '9px sans-serif'; // Configura el pincel para el texto.
+    ctx.fillText(cat, lx + 14, lyBase + 9);                                      // Escribe el nombre de la categoría al lado del cuadradito.
+  });
+}
+
+/* ══════════════════════════════════════════════════
+   6. CHART.JS — Tiempo de entrega medio por mes
+══════════════════════════════════════════════════ */
+function dibujar6_ChartEntrega(pedidosData) {                      // Recibe un array pedidosData donde cada elemento es un pedido con su fecha y tiempo de entrega.
+  const sumMap = {}, cntMap = {};                                  // Dos diccionarios vacíos: sumMap: acumulará la suma de días de entrega por mes y cntMap: acumulará el número de pedidos por mes. Con ambos se puede calcular la media: suma / cantidad.
+
+  pedidosData.forEach(p => {                                       // Por cada pedido p:
+    const f = parseFecha(p.FechaPedido || '');                     // parseFecha(...) convierte la fecha en texto a un objeto con anio, mes, etc. El || '' evita pasar undefined si el campo no existe.
+    if (!f || p.TiempoEntregaDias == null) return;                 // Si la fecha no se pudo parsear, se salta ese pedido con return.
+    const key = `${f.anio}-${String(f.mes).padStart(2,'0')}`;      // Crea una clave tipo "2024-03". El padStart(2,'0') asegura que enero sea "01" y no "1",
+    sumMap[key] = (sumMap[key] || 0) + p.TiempoEntregaDias;        // Acumula la suma de días y el conteo de pedidos para ese mes. Suma los días al total del mes
+    cntMap[key] = (cntMap[key] || 0) + 1;                          // El || 0 inicializa a 0 si la clave aún no existía. suma 1 al contador de pedidos de ese mes.
+  });
+
+  const keys   = Object.keys(sumMap).sort();                                                       // Obtiene todos los meses que aparecen en el mapa y los ordena alfabéticamente. 
+  const labels = keys.map(k => { const [a,m] = k.split('-'); return `${MESES_LABEL[+m]} ${a}`; }); // Transforma cada clave en una etiqueta legible. Por ejemplo "2024-03" → "Mar 2024"
+  const values = keys.map(k => +(sumMap[k] / cntMap[k]).toFixed(1));                               // Calcula la media de días por mes: suma dividida entre cantidad. .toFixed(1) redondea a 1
+
+  if (chartTiempoEntregaInstance) { chartTiempoEntregaInstance.destroy(); }                        // Si ya había un gráfico creado anteriormente en esa variable global, lo destruye antes de crear uno nuevo.
+
+  chartTiempoEntregaInstance = new Chart(document.getElementById('chartClientes'), {               // Crea un nuevo gráfico y lo guarda en la variable global chartTiempoEntregaInstance. Lo monta sobre el elemento canvas con id chartClientes.
+    type: 'line',                                // Gráfico de líneas.                       
+    data: {                                      //
+      labels,                                    // 
+      datasets: [{                               //
+        label: 'Días de entrega (media)',        // los meses en formato legible (eje X).
+        data: values,                            // los valores medios de días (eje Y).
+        borderColor: '#34d399',                  // color de la línea (verde).
+        backgroundColor: 'rgba(52,211,153,.15)', // relleno bajo la línea, el mismo verde pero con opacidad del 15%.
+        fill: true,                              // activa ese relleno.
+        tension: 0.4,                            // Suaviza la línea. Con 0 sería recta entre puntos, con 1 sería muy curvada. 0.4 es un término medio suave.
+        pointRadius: 3                           // Tamaño de los puntos en cada dato. Con 0 serían invisibles.
+      }]
+    },
+    options: {                                                                   
+      responsive: true,                                                          // El gráfico se redimensiona con el contenedor.
+      maintainAspectRatio: false,                                                // No fuerza una proporción fija, respeta el alto del contenedor CSS. "respeta el alto que yo defina en CSS"
+      plugins: { legend: { display: false } },                                   // Oculta la leyenda superior (ya que solo hay una línea, no hace falta).
+      scales: {                                                                  //
+        y: {                                                                     // ticks son los números que aparecen a la izquierda del eje. en lugar de mostrar 5, muestra 5 días
+          ticks: { color:'#aaa', callback: v => v + ' días' },                   // Color gris claro para los números del eje.
+          grid: { color:'#333' }                                                 // Color gris oscuro para las líneas horizontales de fondo.
+        },                                                                       // grid son las líneas horizontales de fondo:
+        x: { ticks: { color:'#aaa', maxRotation: 45 }, grid: { display: false } }// Etiquetas de meses en gris claro.Si hay muchas etiquetas y no caben, las rota hasta 45° para que no se solapen. Grid.display: false: elimina las líneas verticales de fondo, dejando el gráfico más limpio.
+      }
+    }
+  });
+}
+
+/* ══════════════════════════════════════════════════
+   7. SVG puro — Método de pago (donut)
+══════════════════════════════════════════════════ */
+function dibujar7_SvgMetodoPago(pedidosData) {               // Define la función. Recibe pedidosData, el array con todos los pedidos.
+  const svgEl = document.getElementById('svgMetodoPago');    // Busca en el HTML el elemento <svg> con ese id y lo guarda.
+  svgEl.innerHTML = ''; // LIMPIAR SVG ANTERIOR              Borra todo lo que hubiera dibujado antes dentro del SVG. Necesario para que al actualizar los datos no se apilen elementos encima de los anteriores.
+
+  const counts = {};                         // Diccionario vacío donde se irán contando los pedidos por método.
+  pedidosData.forEach(p => {                 // Recorre cada pedido uno a uno.
+    const m = p.MetodoPago || 'Desconocido'; // Lee el método de pago del pedido. Si está vacío o es null, usa el texto 'Desconocido'.
+    counts[m] = (counts[m] || 0) + 1;        // Si el método ya existe en counts le suma 1. Si no existía, || 0 lo inicializa a 0 y luego suma 1. 
+  });                                        // Resultado final:{ "Tarjeta": 120, "Efectivo": 80, "Bizum": 45 }
+
+  const data  = Object.entries(counts).map(([name, value]) => ({ name, value })).sort((a,b) => b.value - a.value); // Convierte el diccionario en un array de pares ["Tarjeta", 120], ["Efectivo", 80]. Transforma cada par en un objeto legible: { name: "Tarjeta", value: 120 }. Ordena de mayor a menor por número de pedidos, para que el sector más grande aparezca primero.
+  const total = data.reduce((s,d) => s + d.value, 0);                                                              // Suma todos los valores para obtener el total de pedidos.
+
+  const PALETA = ['#38bdf8','#fb923c','#34d399','#f472b6','#a78bfa','#facc15']; // Array de 6 colores predefinidos.
+  data.forEach((d, i) => { d.color = PALETA[i % PALETA.length]; });             // A cada método le asigna el color según su posición. El % hace que si hay más de 6 métodos, los colores se repitan desde el principio.
+
+  const cW = 420, cH = 280;                          // Ancho y alto del SVG en unidades internas. cW = canvas Width, cH = canvas Height.
+  svgEl.setAttribute('viewBox', `0 0 ${cW} ${cH}`);  // Define el sistema de coordenadas interno. El punto 0,0 es la esquina superior izquierda y el espacio llega hasta 420,280.
+  svgEl.setAttribute('height', cH);                  // Fija el alto visual del SVG en pantalla a 280px.
+
+  const NS = 'http://www.w3.org/2000/svg';           // Dirección obligatoria para crear elementos SVG desde JavaScript. Sin esto el navegador no sabe que los elementos son SVG y no los renderiza.
+  const cx = cW * 0.4, cy = cH / 2;                  // Centro del donut. Horizontalmente al 40% del ancho (no en el centro) para dejar espacio a la leyenda de la derecha. Verticalmente justo en el medio.
+  const R  = Math.min(cx, cy) - 16;                  // Radio exterior. Toma el menor entre cx y cy para que el donut quepa, y le resta 16px de margen para que no toque los bordes.
+  const Ri = R * 0.48;                               // Radio interior, el 48% del exterior. Es el tamaño del agujero central del donut.
+
+  function mk(tag, attrs) {                                          // Función helper para crear elementos SVG de forma rápida. Recibe el tipo de elemento ('path', 'text'...) y un objeto con sus atributos.
+    const el = document.createElementNS(NS, tag);                    // Crea el elemento SVG usando el namespace. Por ejemplo createElementNS(NS, 'path') crea un <path>.
+    Object.entries(attrs).forEach(([k,v]) => el.setAttribute(k, v)); // Recorre cada atributo del objeto y se lo asigna al elemento. Ejemplo: { fill: 'red' } → el.setAttribute('fill', 'red').
+    return el;                                                       // Devuelve el elemento ya configurado y listo para añadir al SVG.
+  }
+
+  let ang = -Math.PI / 2;                                // Ángulo de inicio. -π/2 equivale a las 12 en punto. En matemáticas 0° apunta a la derecha (3h), por eso se resta π/2 para empezar arriba.
+  data.forEach((d, i) => {                               // Recorre cada método de pago para dibujar su sector.
+    d.a0 = ang;                                          // El sector empieza donde acabó el anterior.
+    d.a1 = ang + (d.value / (total || 1)) * 2 * Math.PI; // El sector termina sumando su proporción del círculo completo. 2*Math.PI es la vuelta entera. Si un método tiene el 25% de los pedidos, su sector ocupa 0.25 * 2π.
+    ang  = d.a1;                                         // Actualiza el ángulo para que el siguiente sector empiece aquí.
+
+    const [a0, a1] = [d.a0, d.a1];                       // Saca los ángulos a variables locales para mayor comodidad.
+    const lf = (a1 - a0) > Math.PI ? 1 : 0;              // El SVG necesita saber si el arco va por el camino corto o el largo. Si el sector ocupa más de la mitad del círculo usa 1 (camino largo), si no usa 0 (camino corto).
+    const pathD = [                                      // Empieza a construir el string de instrucciones del path.
+      `M ${cx + R  * Math.cos(a0)} ${cy + R  * Math.sin(a0)}`,
+      `A ${R} ${R} 0 ${lf} 1 ${cx + R  * Math.cos(a1)} ${cy + R  * Math.sin(a1)}`,
+      `L ${cx + Ri * Math.cos(a1)} ${cy + Ri * Math.sin(a1)}`,
+      `A ${Ri} ${Ri} 0 ${lf} 0 ${cx + Ri * Math.cos(a0)} ${cy + Ri * Math.sin(a0)}`,
+      'Z'
+    ].join(' ');                                         //
+
+    svgEl.appendChild(mk('path', { d: pathD, fill: d.color, stroke: '#1e1e1e', 'stroke-width': '2' })); // Crea el sector y lo añade al SVG. Los atributos son: d: pathD — el string con la forma del sector calculado antes. fill: d.color — color de relleno asignado a ese método de pago. stroke: '#1e1e1e' — borde casi negro entre sectores para separarlos visualmente. stroke-width: '2' — grosor del borde de 2px.
+
+    if (d.value / (total || 1) > 0.055) {                                       // Solo muestra el porcentaje si el sector ocupa más del 5.5% del total. Los sectores muy pequeños no tienen espacio para el texto.
+      const mid = (d.a0 + d.a1) / 2;                                            // Ángulo del punto medio del sector, para centrar el texto dentro de él.
+      const lbl = mk('text', {                                                  // Crea el elemento texto y calcula su posición: R * 0.73 — se coloca al 73% del radio exterior. Ese porcentaje lo sitúa en la zona media de la rosquilla, entre el borde exterior y el agujero interior.
+        x: cx + R * 0.73 * Math.cos(mid), y: cy + R * 0.73 * Math.sin(mid),     // Dos atributos de alineación del texto: text-anchor: middle — centra el texto horizontalmente respecto al punto X. 
+        'text-anchor':'middle', 'dominant-baseline':'middle',                   // Dos atributos de alineación del texto: text-anchor: middle — centra el texto horizontalmente respecto al punto X. dominant-baseline: middle — centra el texto verticalmente respecto al punto Y. Juntos hacen que el texto quede perfectamente centrado en las coordenadas calculadas.
+
+        'font-size':'11', 'font-weight':'700', fill:'#0f172a'                   // font-size: 11 — tamaño pequeño para que quepa dentro del sector. font-weight: 700 — negrita para que se lea bien. fill: #0f172a — color casi negro que contrasta con los colores vivos de los sectores.
+      });                                                         
+      lbl.textContent = `${((d.value/total)*100).toFixed(0)}%`;                 // Calcula y escribe el porcentaje: d.value / total — fracción del total, por ejemplo 0.253. * 100 — lo convierte a porcentaje, 25.3. .toFixed(0) — redondea a 0 decimales y convierte a string, "25". El template string añade el símbolo % al final. Resultado: "25%".
+      svgEl.appendChild(lbl);                                                   // Añade el texto del porcentaje al SVG para que se renderice encima del sector.
+    }
+  });
+
+  /* Texto Centro */
+  const tc = mk('text', { x: cx, y: cy - 6, 'text-anchor':'middle', 'font-size':'20', 'font-weight':'800', fill:'#eee' }); // Texto grande centrado en el hueco del donut, 6px por encima del centro exacto.
+  tc.textContent = total.toLocaleString('es-ES');                                                                          // Muestra el total de pedidos formateado con separador de miles español. Ejemplo: 1245 → "1.245".
+  svgEl.appendChild(tc);                                                                                                   // Lo añade al SVG.
+  const tl = mk('text', { x: cx, y: cy + 14, 'text-anchor':'middle', 'font-size':'10', fill:'#888' });                     // Subtítulo "Pedidos" debajo del número, en gris y tamaño pequeño.
+  tl.textContent = 'Pedidos';                                                                                              //
+  svgEl.appendChild(tl);                                                                                                   // Lo añade al SVG.
+
+
+  /* Leyenda */
+  const lxBase = cx + R + 18;                                                                                                       // La leyenda empieza 18px a la derecha del borde exterior del donut.
+  const lyBase = cy - (data.length * 22) / 2;                                                                                       //
+  data.forEach((d, i) => {                                                                                                          //
+    const ly = lyBase + i * 22;                                                                                                     //Recorre cada método de pago. d es el objeto con name, value y color. i es el índice numérico: 0 para el primero, 1 para el segundo, etc.
+    svgEl.appendChild(mk('rect', { x: lxBase, y: ly - 5, width: 10, height: 10, rx: 2, fill: d.color }));                           // Cuadrado de color de 10×10px con esquinas ligeramente redondeadas (rx:2).
+    const t1 = mk('text', { x: lxBase + 14, y: ly + 5, 'font-size':'11', fill:'#aaa' });                                            // Nombre del método de pago en gris claro, a 14px a la derecha del cuadrado.
+    t1.textContent = d.name;                                                                                                        // Escribe el nombre del método dentro del elemento texto. Por ejemplo "Tarjeta" o "Efectivo"
+    svgEl.appendChild(t1);                                                                                                          // Añade ese texto al SVG para que se renderice.
+    const t2 = mk('text', { x: cW - 4, y: ly + 5, 'text-anchor':'end', 'font-size':'11', fill:'#eee', 'font-family':'monospace' }); // Crea el texto del número de pedidos, alineado a la derecha: x: cW - 4 — posición X a 4px del borde derecho del SVG. text-anchor: end — el texto crece hacia la izquierda desde ese punto, quedando pegado al borde derecho. fill: #eee — blanco casi puro para que destaque más que el nombre. font-family: monospace — fuente de ancho fijo para que los dígitos de todas las filas queden alineados en columna vertical.
+    t2.textContent = d.value.toLocaleString('es-ES');                                                                               // d.value — número de pedidos de ese método. .toLocaleString('es-ES') — lo formatea con el separador de miles español. 1245 → "1.245".
+    svgEl.appendChild(t2);                                                                                                          // Añade el número al SVG.
+  });
+}
+
+/* ══════════════════════════════════════════════════
+   8. D3.js — Clientes por CCAA (mapa)
+══════════════════════════════════════════════════ */
+function dibujar8_MapaClientes(clientesData) {                                // Define la función. Recibe clientesData, el array con todos los clientes.
+  const contenedor = document.getElementById('mapaCCAA2');                    // Obtiene el <div> del HTML donde se va a meter el mapa.
+  d3.select(contenedor).selectAll('svg').remove(); // LIMPIAR MAPA ANTERIOR   // Busca cualquier <svg> que hubiera dentro del contenedor y lo elimina. Así al redibujar no se acumulan mapas encima de otros.
+
+  /* Contar clientes por CCAA */
+  const clientesCCAA = {};                                          // Diccionario vacío donde se contarán los clientes por comunidad autónoma
+  clientesData.forEach(c => {                                       // Recorre cada cliente. Si tiene el campo CCAA relleno, lo cuenta. El if (ccaa) evita procesar clientes sin comunidad. Resultado ejemplo: { "Andalucía": 45, "Madrid": 120, "Cataluña": 89 }. 
+    const ccaa = c.CCAA;                                            
+    if (ccaa) clientesCCAA[ccaa] = (clientesCCAA[ccaa] || 0) + 1;   
+  });
+
+  /* Normalizar texto (sin tildes) */
+  function norm(s) {                                                          
+    return s.toLowerCase()                                                    // Convierte todo a minúsculas. "Andalucía" → "andalucía"
+      .replace(/[áàä]/g,'a').replace(/[éèë]/g,'e').replace(/[íìï]/g,'i')      // Elimina tildes y sustituye la ñ. "andalucía" → "andalucia". Esto es necesario porque los datos del cliente pueden escribir "Cataluña" o "Catalunya" y el GeoJSON usa nombres distintos.
+      .replace(/[óòö]/g,'o').replace(/[úùüû]/g,'u').replace(/ñ/g,'n')         
+      .replace(/[^a-z0-9]+/g,' ').trim();                                     // Elimina cualquier carácter que no sea letra o número y lo sustituye por espacio. Luego quita espacios al principio y al final.
+  }
+  const normMap = {};                                                          // Crea un nuevo diccionario igual que clientesCCAA pero con todas las claves normalizadas. Así "Cataluña" y "Catalunya" apuntarán al mismo valor.
+  Object.entries(clientesCCAA).forEach(([k,v]) => { normMap[norm(k)] = v; });  
+
+  const CCAA_ALIAS = {                                                         
+    '01': { nombre:'Andalucía',            aliases:['andalucia'] },
+    '02': { nombre:'Aragón',               aliases:['aragon'] },
+    '03': { nombre:'Asturias',             aliases:['asturias','principado de asturias'] },
+    '04': { nombre:'Islas Baleares',       aliases:['illes balears','islas baleares','baleares'] },
+    '05': { nombre:'Canarias',             aliases:['canarias'] },
+    '06': { nombre:'Cantabria',            aliases:['cantabria'] },
+    '07': { nombre:'Castilla y León',      aliases:['castilla y leon','castilla leon'] },
+    '08': { nombre:'Castilla-La Mancha',   aliases:['castilla la mancha','castilla-la mancha'] },
+    '09': { nombre:'Cataluña',             aliases:['cataluna','catalunya'] },
+    '10': { nombre:'Com. Valenciana',      aliases:['comunidad valenciana','comunitat valenciana','valencia'] },
+    '11': { nombre:'Extremadura',          aliases:['extremadura'] },
+    '12': { nombre:'Galicia',              aliases:['galicia'] },
+    '13': { nombre:'Madrid',               aliases:['comunidad de madrid','madrid'] },
+    '14': { nombre:'Murcia',               aliases:['murcia','region de murcia'] },
+    '15': { nombre:'Navarra',              aliases:['navarra','comunidad foral de navarra'] },
+    '16': { nombre:'País Vasco',           aliases:['pais vasco','euskadi'] },
+    '17': { nombre:'La Rioja',             aliases:['la rioja','rioja'] },
+    '18': { nombre:'Ceuta',                aliases:['ceuta'] },
+    '19': { nombre:'Melilla',              aliases:['melilla'] },
+  }; // Diccionario que relaciona cada código numérico de CCAA con su nombre oficial y todos los nombres alternativos posibles que pueden venir en los datos. Por ejemplo la Comunidad Valenciana puede aparecer como "valencia", "comunidad valenciana" o "comunitat valenciana".
+
+  function getClientes(cod) {                                                                    // Recive un código como '13'
+    const info = CCAA_ALIAS[cod];                                                                // busca ese código en la tabla de alias.
+    if (!info) return 0;                                                                         // Si no existe devuelve 0. encuentra { nombre:'Madrid', aliases:['comunidad de madrid','madrid'] }
+    for (const alias of info.aliases) if (normMap[alias] !== undefined) return normMap[alias];   // Prueba cada alias posible de esa CCAA. En cuanto encuentra uno que existe en normMap, devuelve su valor. Por ejemplo para Madrid prueba "comunidad de madrid" y luego "madrid" hasta encontrar coincidencia.
+    return 0;                                                                                    
+  }
+
+  const W = 700, H = 450;                            // Dimensiones internas del mapa.
+
+  const svg = d3.select(contenedor).append('svg')    // D3 selecciona el div contenedor y .append('svg') — crea un elemento <svg> y lo mete dentro del contenedor.
+    .attr('viewBox', `0 0 ${W} ${H}`)                // efine el sistema de coordenadas interno. Significa: empieza en el punto (0,0) y el espacio tiene 700 de ancho y 450 de alto.
+    .attr('preserveAspectRatio', 'xMidYMid meet');   // cuando el SVG se redimensiona en pantalla mantiene las proporciones y se centra. meet significa que nunca se recortará, siempre se verá entero.
+
+  const tooltip = document.getElementById('mapTooltip2');              //
+
+  fetch('https://unpkg.com/es-atlas@0.5.0/es/autonomous_regions.json') // Descarga el archivo GeoJSON con las formas geográficas de las comunidades autónomas de España. Es un archivo externo de una librería pública.
+    .then(r => r.json())                                               // Convierte la respuesta HTTP a un objeto JavaScript.
+    .then(spain => {                                                   // Una vez descargado y parseado, ejecuta el código con los datos del mapa en spain.
+      const geo   = topojson.feature(spain, spain.objects.autonomous_regions);                // spain.objects.autonomous_regions — accede a la capa de comunidades autónomas dentro del archivo TopoJSON. topojson.feature(spain, ...) — convierte esa capa de formato TopoJSON a formato GeoJSON estándar. El resultado geo tiene una propiedad geo.features que es un array donde cada elemento representa una comunidad autónoma con su forma geográfica y su id numérico.
+      const maxC  = d3.max(geo.features, d => getClientes(String(d.id).padStart(2,'0')));     // maxC es el resultado es el número de clientes de la comunidad más grande. Se usará para calibrar la escala de colores.
+      const color = d3.scaleSequential([0, maxC || 1], d3.interpolate('#1a1a2e','#fb923c'));  // El resultado color es una función: color(0) devuelve '#1a1a2e', color(maxC) devuelve '#fb923c', y cualquier valor intermedio devuelve el color proporcional.
+      const path  = d3.geoPath().projection(d3.geoMercator().fitSize([W, H], geo));           // El resultado path es una función: recibe un objeto GeoJSON y devuelve el string d del path SVG con todos los puntos del contorno.
+
+
+      svg.selectAll('path')                                      // selecciona todos los <path> dentro del SVG. Al principio no hay ninguno.
+        .data(geo.features)                                      // vincula el array de comunidades a esa selección. D3 sabe que necesita un <path> por cada elemento del array.
+        .join('path')                                            //  crea los <path> que faltan. Como no había ninguno, crea uno por cada comunidad autónoma.
+        .attr('d', path)                                         //  Asigna el atributo d a cada <path>. El atributo d es el que define la forma en SVG. La función path recibe el objeto GeoJSON de cada comunidad y devuelve el string con todos los puntos y curvas de su contorno geográfico.
+        .attr('fill', d => {                                     // D3 llama a esta función por cada comunidad para determinar su color de relleno.
+          const c = getClientes(String(d.id).padStart(2,'0'));   // obtiene sus clientes con el mismo truco de padStart de antes.
+          return c > 0 ? color(c) : '#2a2a2a';                   // operador ternario: si tiene clientes usa la escala de color, si tiene 0 usa gris oscuro.
+        })
+        .attr('stroke', '#111').attr('stroke-width', 0.5)                                          // Dos atributos encadenados:stroke: '#111' — color del borde entre comunidades, negro casi puro. stroke-width: 0.5 — grosor del borde, medio píxel. Muy fino para que no tape los contornos pero sí los separe visualmente.
+        .on('mouseover', function(event, d) {                                                      // Registra un evento: cuando el ratón entra en una comunidad ejecuta esta función.
+          const cod = String(d.id).padStart(2,'0');                                                // obtiene el código de dos dígitos.
+          tooltip.textContent = `${CCAA_ALIAS[cod]?.nombre || cod}: ${getClientes(cod)} clientes`; // escribe el texto en el tooltip.
+          tooltip.style.opacity = '1';                                                             //  hace visible el tooltip.
+        })
+        .on('mousemove', function(event) {                             // se ejecuta continuamente mientras el ratón se mueve dentro de la comunidad.
+          const r = contenedor.getBoundingClientRect();                // devuelve un objeto con la posición y tamaño del contenedor en la pantalla: r.left, r.top, r.right, r.bottom, etc.
+          tooltip.style.left = (event.clientX - r.left + 10) + 'px';   // convierte esa posición de "relativa a la ventana" a "relativa al contenedor".
+          tooltip.style.top  = (event.clientY - r.top  - 36) + 'px';   // igual para Y pero desplaza 36px hacia arriba. + 'px' — convierte el número a string con unidades CSS.
+        })
+        .on('mouseout', () => tooltip.style.opacity = '0');            // Cuando el ratón sale de cualquier comunidad, pone la opacidad del tooltip a '0', haciéndolo invisible. Usa arrow function corta porque solo hace una cosa.
+    });
+}
+/* ══════════════════════════════════════════════════
+   INICIALIZACIÓN DE EVENTOS
+══════════════════════════════════════════════════ */
+// 1. Escuchar los cambios en el selector de año
+document.getElementById('filtroAnio').addEventListener('change', aplicarFiltro);
+
+// 2. Redibujar todo si cambia el tamaño de la ventana (para los Canvas)
+window.addEventListener('resize', aplicarFiltro);
+
+// 3. Ejecutar la primera vez para pintar las gráficas al abrir la web
+// Se usa un pequeño retardo por si el archivo datos.js pesa mucho
+setTimeout(aplicarFiltro, 100);
+
+</script>
+</body>
+</html>
